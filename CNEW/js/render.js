@@ -1,0 +1,466 @@
+/* ============================================================
+   RENDER — turns data into DOM & In-App Media Player
+   ============================================================ */
+
+/* ---------- Card templates ---------- */
+function featuredCard(t) {
+  const desc = t.desc || t.description || "";
+  const tags = Array.isArray(t.tags) ? t.tags : [];
+  const url = t.url || "#";
+  const heat = t.heat ?? Math.round(t.trend_score ?? 80);
+  const velocity = t.velocity ?? 0;
+  const platform = t.platform || "Web";
+  const views = t.views || "1.0M";
+  const comments = t.comments || "12.4K";
+  const reach = t.reach || "25.0M";
+  const creator = t.creator_name || t.platform;
+
+  return `
+    <article class="featured reveal" data-rank="${t.rank}" style="--g1:${t.g1 || '#ff5c2b'};--g2:${t.g2 || '#ff2d92'}; cursor: pointer;">
+      <div class="featured__media">
+        <span>${t.emoji || '🔥'}</span>
+        <button class="card-play-pill" title="Play inside CNEW">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <span>Watch in CNEW</span>
+        </button>
+      </div>
+
+      <div class="featured__body">
+        <div class="badges">
+          <span class="badge-rank">#${t.rank || 1} TOP MOMENT</span>
+          <span class="badge">${escapeHTML(platform)}</span>
+          <span class="badge">by ${escapeHTML(creator)}</span>
+          <span class="badge">${timeAgo(t.minsAgo)}</span>
+          <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="direct-enter-link external-link" title="Open external link">
+            <span>↗ Open Link</span>
+          </a>
+        </div>
+
+        <h2 class="featured__title">${escapeHTML(t.title)}</h2>
+        <p class="featured__desc">${escapeHTML(desc)}</p>
+
+        <div class="tags">
+          ${tags.map(tag => `<span class="tag">${escapeHTML(tag)}</span>`).join("")}
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <span class="stat__val">${escapeHTML(views)}</span>
+            <span class="stat__lbl">👁️ Views</span>
+          </div>
+          <div class="stat">
+            <span class="stat__val">${escapeHTML(comments)}</span>
+            <span class="stat__lbl">💬 Comments</span>
+          </div>
+          <div class="stat">
+            <span class="stat__val">${escapeHTML(reach)}</span>
+            <span class="stat__lbl">📡 Total Reach</span>
+          </div>
+          <div class="stat">
+            <span class="stat__val up">▲ ${velocity}%</span>
+            <span class="stat__lbl">📈 Growth</span>
+          </div>
+
+          <div class="heat">
+            <div class="heat__head">
+              <span>Heat</span><span>${heat}/100</span>
+            </div>
+            <div class="heat__track">
+              <div class="heat__fill" data-heat="${heat}"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function rowCard(t) {
+  const tags = Array.isArray(t.tags) ? t.tags : [];
+  const firstTag = tags[0] || (t.category ? `#${t.category}` : "#trending");
+  const heat = t.heat ?? Math.round(t.trend_score ?? 80);
+  const velocity = t.velocity ?? 0;
+  const platform = t.platform || "Web";
+  const views = t.views || "1.0M";
+  const comments = t.comments || "10.5K";
+  const url = t.url || "#";
+
+  return `
+    <article class="row reveal" data-rank="${t.rank}" style="--g1:${t.g1 || '#ff5c2b'};--g2:${t.g2 || '#ff2d92'}; cursor: pointer;">
+      <div class="row__rank">${t.rank}</div>
+      <div class="row__thumb">${t.emoji || '🔥'}</div>
+
+      <div class="row__info">
+        <h3 class="row__title">${escapeHTML(t.title)}</h3>
+        <div class="row__meta">
+          <span>${escapeHTML(platform)}</span>
+          <span class="dot"></span>
+          <span>${timeAgo(t.minsAgo)}</span>
+          <span class="dot"></span>
+          <span>${escapeHTML(firstTag)}</span>
+          <span class="dot"></span>
+          <a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer" class="direct-enter-link external-link" title="Open source URL directly in new tab">
+            <span>↗ Open Link</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Aligned Metric Columns (No Zigzag) -->
+      <div class="col-metric">
+        <span class="col-metric__val">${escapeHTML(views)}</span>
+        <span class="col-metric__lbl">Views</span>
+      </div>
+
+      <div class="col-metric">
+        <span class="col-metric__val">${escapeHTML(comments)}</span>
+        <span class="col-metric__lbl">Comments</span>
+      </div>
+
+      <div class="col-metric">
+        <span class="col-metric__val up">▲ ${velocity}%</span>
+        <span class="col-metric__lbl">Growth</span>
+      </div>
+
+      <div class="col-heat-bar">
+        <div class="col-heat-bar__head">
+          <span>HEAT</span>
+          <span>${heat}/100</span>
+        </div>
+        <div class="col-heat-bar__track">
+          <div class="col-heat-bar__fill" data-heat="${heat}"></div>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function emptyState() {
+  return `
+    <div class="empty reveal">
+      <div class="empty__emoji">🕵️</div>
+      <h3>No trends match those filters</h3>
+      <p>Try switching timeframes, selecting another category, or resetting filters.</p>
+      <button id="resetBtn">Reset all filters</button>
+    </div>
+  `;
+}
+
+/* ---------- Section renderers ---------- */
+function renderChips(state, chipsEl) {
+  chipsEl.innerHTML = CATEGORIES.map(c => {
+    const isActive = state.category === c.id;
+    const countBadge = (c.count !== undefined) ? `<span class="chip__count">${c.count}</span>` : "";
+    return `
+      <button
+        class="chip ${isActive ? "is-active" : ""}"
+        data-cat="${c.id}"
+        role="tab"
+        aria-selected="${isActive}"
+      >${c.emoji} ${escapeHTML(c.label)}${countBadge}</button>
+    `;
+  }).join("");
+}
+
+function renderFeed(state, feedEl) {
+  if (state.loading) {
+    feedEl.innerHTML = `
+      <div class="skel skel--featured"></div>
+      ${Array.from({ length: 5 }, () => `<div class="skel skel--row"></div>`).join("")}
+    `;
+    return;
+  }
+
+  const items = getVisibleTrends(state);
+
+  if (!items.length) {
+    feedEl.innerHTML = emptyState();
+    return;
+  }
+
+  const [first, ...rest] = items;
+
+  let listHtml = "";
+  if (rest.length > 0) {
+    listHtml = `
+      <div class="list">
+        <div class="list-header">
+          <span>Rank</span>
+          <span>Media</span>
+          <span>Trend Headline & Source</span>
+          <span>Views</span>
+          <span>Comments</span>
+          <span>Growth</span>
+          <span>Heat Momentum</span>
+        </div>
+        ${rest.map(rowCard).join("")}
+      </div>
+    `;
+  }
+
+  feedEl.innerHTML = featuredCard(first) + listHtml;
+
+  feedEl.querySelectorAll(".reveal").forEach((el, i) => {
+    el.style.animationDelay = `${Math.min(i * 35, 300)}ms`;
+  });
+
+  animateBars();
+}
+
+function renderRising(risingEl) {
+  if (!risingEl) return;
+  const top = [...TRENDS]
+    .sort((a, b) => (b.velocity ?? 0) - (a.velocity ?? 0))
+    .slice(0, 3);
+
+  risingEl.innerHTML = top.map(t => {
+    const views = t.views || "1.0M";
+    const platform = t.platform || "Web";
+    const velocity = t.velocity ?? 0;
+    return `
+      <div class="rising__item" data-rank="${t.rank}" style="cursor: pointer;">
+        <div class="rising__thumb" style="--g1:${t.g1 || '#ff5c2b'};--g2:${t.g2 || '#ff2d92'}">${t.emoji || '🔥'}</div>
+        <div class="rising__body">
+          <div class="rising__title">${escapeHTML(t.title)}</div>
+          <div class="rising__sub">${escapeHTML(platform)} · ${escapeHTML(views)}</div>
+        </div>
+        <div class="rising__pct">+${velocity}%</div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderPulse(pulseEl) {
+  if (!pulseEl) return;
+  const cats = CATEGORIES.filter(c => c.id !== "all");
+
+  const rows = cats.map(c => {
+    const items = TRENDS.filter(t => (t.category || "").toLowerCase() === c.id.toLowerCase());
+    if (!items.length) return null;
+    const avg = Math.round(items.reduce((s, t) => s + (t.heat ?? t.trend_score ?? 0), 0) / items.length);
+    return { ...c, avg };
+  }).filter(Boolean).sort((a, b) => b.avg - a.avg);
+
+  pulseEl.innerHTML = rows.slice(0, 7).map(r => `
+    <div class="pulse__row">
+      <div class="pulse__head">
+        <span>${r.emoji} ${escapeHTML(r.label)}</span>
+        <span>${r.avg}</span>
+      </div>
+      <div class="pulse__track">
+        <div class="pulse__fill" data-heat="${r.avg}"></div>
+      </div>
+    </div>
+  `).join("");
+}
+
+function animateBars() {
+  requestAnimationFrame(() => {
+    document.querySelectorAll("[data-heat]").forEach(el => {
+      el.style.width = el.dataset.heat + "%";
+    });
+  });
+}
+
+/* ============================================================
+   IN-APP MEDIA PLAYER RENDERER
+   Displays the actual video with native platform overlay + CNEW touch
+   ============================================================ */
+// Updated like, comment, and mirror handling – full NetMirror‑style integration
+function renderMediaPlayer(trend, stageEl) {
+  // if (!trend || !stageEl) return; // removed stray return to allow rendering
+
+  const mediaType = trend.media_type || "reel";
+  const baseVideoUrl = trend.video_url;
+  const avatar = trend.creator_avatar || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&h=120&fit=crop";
+  const handle = trend.creator_handle || `@${(trend.creator_name || 'creator').toLowerCase().replace(/\\s+/g, '')}`;
+  const caption = trend.desc || trend.description || trend.title;
+  const soundTitle = trend.sound_title || `${trend.title} · Original Audio`;
+  const likes = trend.likes || "1.4M";
+  const comments = trend.comments || "24.5K";
+  const shares = trend.shares || "120K";
+  const platform = trend.platform || "Platform";
+  const enterUrl = trend.url || "#";
+
+  // ------- Helpers for server interaction -------
+  async function postLike() {
+    const resp = await fetch(`${API_CONFIG.activeBase}/api/trend/${trend.rank}/like`, {method: "POST"});
+    if (resp.ok) {
+      const data = await resp.json();
+      likeCount.textContent = data.likes;
+    }
+  }
+  async function loadComments() {
+    const resp = await fetch(`${API_CONFIG.activeBase}/api/trend/${trend.rank}/comments`);
+    if (resp.ok) {
+      const data = await resp.json();
+      commentList.innerHTML = data.comments.map(c => `<div class="comment-item"><strong>${c.user}</strong>: ${c.text}</div>`).join("");
+    }
+  }
+  async function postComment(e) {
+    e.preventDefault();
+    const user = commentUser.value.trim();
+    const text = commentText.value.trim();
+    if (!user || !text) return;
+    const resp = await fetch(`${API_CONFIG.activeBase}/api/trend/${trend.rank}/comment`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({user, text})
+    });
+    if (resp.ok) {
+      commentUser.value = "";
+      commentText.value = "";
+      await loadComments();
+    }
+  }
+
+  // ------- UI Elements -------
+  const videoUrl = trend.video_url;
+  const mirrorOptions = trend.mirrors || [];
+
+  // Helper to set video source (handles both video and audio)
+  function setSource(url) {
+    if (mediaType === "audio") {
+      const audio = stageEl.querySelector("audio");
+      if (audio) { audio.src = url; audio.load(); }
+    } else {
+      const vid = stageEl.querySelector("video");
+      if (vid) { vid.src = url; vid.load(); }
+    }
+  }
+
+  // ---------- Render based on media type ----------
+  if (mediaType === "audio") {
+    stageEl.innerHTML = `
+      <div class="audio-player-panel">
+        <div class="audio-disc-large">${trend.emoji || '🎧'}</div>
+        <div class="audio-track-title">${escapeHTML(trend.title)}</div>
+        <div class="audio-track-sub">${escapeHTML(trend.creator_name || 'Spotify Viral')} · ${escapeHTML(soundTitle)}</div>
+        <div class="waveform-bars">
+          ${Array.from({ length: 28 }, (_, i) => `<div class="waveform-bar" style="animation-delay: ${i * 45}ms"></div>`).join("")}
+        </div>
+        <audio id="cnewAudio" src="${videoUrl}" autoplay loop></audio>
+        <div class="audio-controls">
+          <button class="audio-play-toggle" id="audioToggleBtn" title="Play/Pause">⏸</button>
+          <a href="${escapeHTML(enterUrl)}" target="_blank" rel="noopener noreferrer" class="media-external-btn" style="margin-left: 14px;">
+            <span>Listen on Spotify ↗</span>
+          </a>
+        </div>
+      </div>
+    `;
+    const audio = stageEl.querySelector("#cnewAudio");
+    const toggle = stageEl.querySelector("#audioToggleBtn");
+    toggle?.addEventListener("click", () => {
+      if (audio.paused) { audio.play(); toggle.textContent = "⏸"; }
+      else { audio.pause(); toggle.textContent = "▶"; }
+    });
+    return; // Audio UI done – comments/likes not applicable for pure audio
+  }
+
+  // ---------- Video/Reel UI ----------
+  stageEl.innerHTML = `
+    <video id="cnewModalVideo" src="${videoUrl}" loop playsinline controls style="max-height: 520px; width: 100%; object-fit: contain;"></video>
+        <button class="unmute-btn" id="unmuteBtn" title="Play with sound">▶️ Play with Sound</button>
+    <div class="reel-overlay">
+      <div class="reel-top-tags">
+        <span class="reel-platform-tag"><span>${platform === 'YouTube' ? '▶️' : (platform === 'X' ? '𝕏' : '📸')}</span><span>${escapeHTML(platform)} Player</span></span>
+        <a href="${escapeHTML(enterUrl)}" target="_blank" rel="noopener noreferrer" class="reel-platform-tag" style="text-decoration: underline;"><span>Open Link ↗</span></a>
+        <select class="mirror-select" title="Switch streaming source">
+          ${mirrorOptions.map((m,i)=>`<option value="${m.url}">${m.icon} ${m.name} (${m.quality})</option>`).join('')}
+        </select>
+      </div>
+      <div class="reel-bottom-meta">
+        <div class="reel-creator-box">
+          <div class="reel-creator-row">
+            <img src="${avatar}" alt="${escapeHTML(handle)}" class="reel-avatar" />
+            <span class="reel-creator-handle">${escapeHTML(handle)}</span>
+            <button class="reel-follow-btn" id="reelFollowBtn">Follow</button>
+          </div>
+          <div class="reel-caption">${escapeHTML(caption)}</div>
+          <div class="reel-sound-track"><span>🎵</span><span>${escapeHTML(soundTitle)}</span></div>
+        </div>
+        <div class="reel-actions-rail">
+          <button class="reel-action-btn" id="reelLikeBtn" title="Like">
+            <div class="reel-action-icon">❤️</div>
+            <span class="reel-action-label" id="reelLikeCount">${likes}</span>
+          </button>
+          <button class="reel-action-btn" id="reelCommentBtn" title="Comments">
+            <div class="reel-action-icon">💬</div>
+            <span class="reel-action-label">${comments}</span>
+          </button>
+          <button class="reel-action-btn" id="reelShareBtn" title="Share">
+            <div class="reel-action-icon">↗️</div>
+            <span class="reel-action-label">${shares}</span>
+          </button>
+          <div class="spinning-disc" title="Original Audio">💿</div>
+        </div>
+      </div>
+    </div>
+    <div class="media-comments" style="padding:12px;">
+      <h4>Comments</h4>
+      <div id="commentList" class="comment-list" style="max-height:150px; overflow-y:auto; margin-bottom:8px;"></div>
+      <form id="commentForm" style="display:flex; gap:4px;">
+        <input type="text" id="commentUser" placeholder="Your name" style="flex:0 0 30%;" required />
+        <input type="text" id="commentText" placeholder="Add a comment..." style="flex:1;" required />
+        <button type="submit" class="btn-primary">Post</button>
+      </form>
+    </div>
+  `;
+
+  // ----- Hook up UI interactions -----
+  const video = stageEl.querySelector("video");
+if (video) {
+  video.muted = false;
+  video.volume = 1;
+  video.play().catch(() => {});
+}
+  const likeBtn = stageEl.querySelector("#reelLikeBtn");
+  const likeCount = stageEl.querySelector("#reelLikeCount");
+  const commentBtn = stageEl.querySelector("#reelCommentBtn");
+  const commentList = stageEl.querySelector("#commentList");
+  const commentForm = stageEl.querySelector("#commentForm");
+  const commentUser = stageEl.querySelector("#commentUser");
+  const commentText = stageEl.querySelector("#commentText");
+  const mirrorSelect = stageEl.querySelector(".mirror-select");
+
+  // Like server sync
+  likeBtn?.addEventListener("click", async () => {
+    await postLike();
+    showToast(`Liked! ❤️`);
+  });
+
+  // Mirror switching
+  mirrorSelect?.addEventListener("change", e => {
+    const url = e.target.value;
+    setSource(url);
+    showToast(`Switched stream source`);
+  });
+
+  // Comments UI
+  commentForm?.addEventListener("submit", postComment);
+  // Pre‑load comments when modal opens
+  loadComments();
+
+  // Existing follow & share logic (unchanged)
+  const followBtn = stageEl.querySelector("#reelFollowBtn");
+  let isFollowing = false;
+  followBtn?.addEventListener("click", () => {
+    isFollowing = !isFollowing;
+    followBtn.textContent = isFollowing ? "Following" : "Follow";
+    followBtn.style.background = isFollowing ? "#2ee6a8" : "transparent";
+    followBtn.style.color = isFollowing ? "#000" : "#fff";
+    showToast(isFollowing ? `Following ${handle} on CNEW! ✨` : `Unfollowed ${handle}`);
+  });
+
+  const shareBtn = stageEl.querySelector("#reelShareBtn");
+  shareBtn?.addEventListener("click", () => {
+    navigator.clipboard?.writeText(enterUrl || window.location.href);
+    showToast("Trend link copied to clipboard! 📋");
+  });
+
+  const commentIconBtn = stageEl.querySelector("#reelCommentBtn");
+  commentIconBtn?.addEventListener("click", () => {
+    showToast(`Opening comments for #${trend.rank}`);
+    // Scroll to comment section (optional)
+    commentList?.scrollIntoView({behavior:"smooth"});
+  });
+}
