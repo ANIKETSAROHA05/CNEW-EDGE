@@ -8,23 +8,25 @@ Run backend:
 """
 
 import copy
-import os
+import re
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query, Request, Depends, status
+from fastapi import FastAPI, HTTPException, Query, Request, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 # Local utilities
-from .utils import rate_limiter, paginate, lru_cached
+from .utils import rate_limiter
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.sample_data import CATEGORIES, COUNTRIES, TRENDS, BASE_TRENDS
+from app.sample_data import CATEGORIES, COUNTRIES, BASE_TRENDS
+from . import database
+from .youtube_provider import youtube_provider
 
 # ─── 1. Create FastAPI Application ─────────────────────────────
 app = FastAPI(
@@ -44,45 +46,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ─── 3. In-Memory Trend Store ──────────────────────────────────
 def generate_full_dataset() -> List[Dict[str, Any]]:
-    """Generate a full dataset with 10 videos per category per country.
+    """Return sample entries for offline demo mode without synthetic copies."""
+    return [{**trend, "thumbnail": ""} for trend in copy.deepcopy(BASE_TRENDS)]
 
-    Uses the base sample trends (BASE_TRENDS) and expands them by creating
-    multiple variants with different *video_url* values. The function returns
-    a list of trend dictionaries ready for the in‑memory store.
-    """
-    import copy
-    import random
-    # Simple list of public sample video URLs to rotate through
-    sample_videos = [
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMinds.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerSurprises.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerVibes.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerHearts.mp4",
-        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerDreams.mp4",
-    ]
-    full_dataset: List[Dict[str, Any]] = []
-    # Ensure deterministic order for reproducibility
-    random.seed(42)
-    for base in BASE_TRENDS:
-        # Create 10 variants for each base trend (different video URLs & ids)
-        for i in range(10):
-            variant = copy.deepcopy(base)
-            variant["rank"] = 0
-            variant["video_url"] = sample_videos[i % len(sample_videos)]
-            variant["title"] = f"{base.get('title', 'Trend')} #{i + 1}"
-            variant["description"] = f"{base.get('description', '')} (variant {i + 1})"
-            full_dataset.append(variant)
-    random.shuffle(full_dataset)
-    return full_dataset
-
-trends_db: List[Dict[str, Any]] = generate_full_dataset()
+database.initialize()
+if database.trend_count("sample") == 0:
+    database.upsert_trends("sample", generate_full_dataset())
 
 
 class TrendCreate(BaseModel):
@@ -91,88 +61,124 @@ class TrendCreate(BaseModel):
     description: Optional[str] = Field(None, max_length=500)
     category: str = Field("memes", example="reels")
     country: Optional[str] = Field("IN", example="IN")
-    platform: str = Field("Instagram", example="Instagram")
-    emoji: Optional[str] = Field("🔥", example="⚡")
-    url: Optional[str] = Field("https://instagram.com", example="https://instagram.com")
-    video_url: Optional[str] = Field(None, example="https://sample.mp4")
-    media_type: Optional[str] = Field("reel", example="reel")
-    creator_name: Optional[str] = Field("Creator", example="Creator")
-    creator_handle: Optional[str] = Field("@creator", example="@creator")
-    heat: Optional[int] = Field(85, ge=0, le=100)
-    velocity: Optional[float] = Field(50.0, ge=0.0)
-    views: Optional[str] = Field("1.2M")
-    minsAgo: Optional[int] = Field(5, ge=0)
-    g1: Optional[str] = Field("#ff5c2b")
-    g2: Optional[str] = Field("#ff2d92")
-    tags: Optional[List[str]] = Field(default_factory=list)
+    platform: str = Field("YouTube", example="YouTube")
+    emoji: Optional[str] = Field("🔥", max_length=4, example="⚡")
+    url: str = Field(..., min_length=8, max_length=2000, example="https://youtube.com/watch?v=...")
+    tags: List[str] = Field(default_factory=list, max_length=20)
 
 
 
 @app.get("/api/refresh", tags=["Maintenance"])
-def refresh_data(_: None = Depends(rate_limiter)):
-    """Regenerate the in‑memory trends dataset.
-    Returns the new count of trends.
-    """
-    global trends_db
-    trends_db = generate_full_dataset()
-    return {"status": "refreshed", "trends_count": len(trends_db)}
-
-
-# In‑memory comment storage (simple placeholder for demo)
-from collections import defaultdict
-
-_COMMENT_STORE: defaultdict[int, list[dict]] = defaultdict(list)
-
-# Helper to fetch a trend by ID (fast lookup)
-def _get_trend_by_id(trend_id: int):
-    for t in trends_db:
-        if t.get("rank") == trend_id:
-            return t
-    raise HTTPException(status_code=404, detail="Trend not found")
-
-# Like endpoint (increments like count)
-@app.post("/api/trend/{trend_id}/like", tags=["Engagement"])
-def like_trend(trend_id: int, _: None = Depends(rate_limiter)):
-    trend = _get_trend_by_id(trend_id)
-    # simplistic increment – treat likes as string like "1.4M"
+async def refresh_data(_: None = Depends(rate_limiter)):
+    """Refresh the current live source, or report the available sample count."""
+    if not youtube_provider.configured:
+        return {
+            "status": "sample",
+            "trends_count": database.trend_count("sample"),
+        }
+    youtube_provider.clear_cache()
     try:
-        cur = float(trend.get("likes", "0").replace("M", ""))
-        cur += 0.1  # add 0.1M (~100k) per click for demo
-        trend["likes"] = f"{cur:.1f}M"
-    except Exception:
-        trend["likes"] = "1"
-    return {"likes": trend["likes"]}
+        items = await youtube_provider.get_trends()
+    except (httpx.HTTPError, RuntimeError) as err:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not refresh current trends from YouTube: {err}",
+        ) from err
+    database.upsert_trends("youtube", items)
+    return {"status": "refreshed", "trends_count": len(items)}
 
-# Get comments for a trend
+
+def _get_trend_by_id(trend_id: str) -> Dict[str, Any]:
+    trend = database.find_trend(trend_id)
+    if not trend:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return trend
+
+
+class UserActionIn(BaseModel):
+    user_id: str = Field(..., min_length=8, max_length=80)
+
+
+@app.post("/api/trend/{trend_id}/like", tags=["Engagement"])
+def like_trend(
+    trend_id: str, action: UserActionIn, _: None = Depends(rate_limiter)
+):
+    result = database.toggle_like(trend_id, action.user_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return result
+
 @app.get("/api/trend/{trend_id}/comments", tags=["Engagement"])
-def get_comments(trend_id: int, _: None = Depends(rate_limiter)):
-    return {"trend_id": trend_id, "comments": _COMMENT_STORE[trend_id]}
+def get_comments(trend_id: str, _: None = Depends(rate_limiter)):
+    comments = database.list_comments(trend_id)
+    if comments is None:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return {"trend_id": trend_id, "comments": comments}
 
-# Post a comment
 class CommentIn(BaseModel):
-    user: str = Field(..., example="alice")
-    text: str = Field(..., example="Great video!")
+    user: str = Field(..., min_length=1, max_length=40, example="alice")
+    text: str = Field(..., min_length=1, max_length=1000, example="Great video!")
 
 @app.post("/api/trend/{trend_id}/comment", tags=["Engagement"])
-def post_comment(trend_id: int, comment: CommentIn, _: None = Depends(rate_limiter)):
-    _COMMENT_STORE[trend_id].append({
-        "user": comment.user,
-        "text": comment.text,
-        "timestamp": int(time.time())
-    })
-    # also update comment count displayed on trend card
-    trend = _get_trend_by_id(trend_id)
-    try:
-        cur = int(trend.get("comments", "0").replace("K", ""))
-        cur += 1
-        trend["comments"] = f"{cur}K"
-    except Exception:
-        trend["comments"] = "1K"
-    return {"status": "added", "trend_id": trend_id}
+def post_comment(
+    trend_id: str, comment: CommentIn, _: None = Depends(rate_limiter)
+):
+    user = comment.user.strip()
+    text = comment.text.strip()
+    if not user or not text:
+        raise HTTPException(status_code=422, detail="User and comment text are required")
+    created = database.add_comment(trend_id, user, text, int(time.time()))
+    if created is None:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return {"status": "added", "trend_id": trend_id, "comment": created}
+
+
+@app.get("/api/trend/{trend_id}/like", tags=["Engagement"])
+def get_like_state(
+    trend_id: str,
+    user_id: str = Query(..., min_length=8, max_length=80),
+    _: None = Depends(rate_limiter),
+):
+    _get_trend_by_id(trend_id)
+    result = database.like_state(trend_id, user_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return result
+
+
+@app.post("/api/trend/{trend_id}/save", tags=["Engagement"])
+def toggle_save(
+    trend_id: str, action: UserActionIn, _: None = Depends(rate_limiter)
+):
+    saved = database.toggle_save(trend_id, action.user_id)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return {"saved": saved}
+
+
+@app.get("/api/trend/{trend_id}/save", tags=["Engagement"])
+def get_save_state(
+    trend_id: str,
+    user_id: str = Query(..., min_length=8, max_length=80),
+    _: None = Depends(rate_limiter),
+):
+    saved = database.is_saved(trend_id, user_id)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Trend not found")
+    return {"saved": saved}
+
+
+@app.get("/api/saved", tags=["Engagement"])
+def get_saved_trends(
+    user_id: str = Query(..., min_length=8, max_length=80),
+    _: None = Depends(rate_limiter),
+):
+    return {"trends": database.get_saved_trends(user_id)}
+
 
 # Mirrors endpoint – returns the list of mirrors for a trend
 @app.get("/api/trend/{trend_id}/mirrors", tags=["Streaming"])
-def get_mirrors(trend_id: int, _: None = Depends(rate_limiter)):
+def get_mirrors(trend_id: str, _: None = Depends(rate_limiter)):
     trend = _get_trend_by_id(trend_id)
     return {"mirrors": trend.get("mirrors", [])}
 
@@ -186,7 +192,10 @@ def health_check():
         "status": "ok",
         "app": "CNEW API",
         "version": "1.1.0",
-        "trends_count": len(trends_db),
+        "trends_count": database.trend_count(),
+        "database": "sqlite",
+        "data_source": "youtube" if youtube_provider.configured else "sample",
+        "data_updated_at": youtube_provider.last_updated,
         "frontend_available": FRONTEND_DIR.exists() if 'FRONTEND_DIR' in globals() else False,
     }
 
@@ -217,28 +226,60 @@ def get_countries():
 
 @app.get("/api/trending", tags=["Trends"])
 @app.get("/api/trends", tags=["Trends"])
-def get_trends(
+async def get_trends(
     category: Optional[str] = Query(None, description="Filter by category (memes, reels, technology, etc.)"),
     country: Optional[str] = Query(None, description="Filter by country code (IN, US, GB, etc.)"),
     time_frame: Optional[str] = Query(None, description="Filter by timeframe: 24h, 48h, week, month"),
     q: Optional[str] = Query(None, description="Search keyword in title, description, platform, or tags"),
     sort: Optional[str] = Query(None, description="Sort by 'heat', 'velocity', or 'fresh'"),
+    refresh: bool = Query(False, description="Bypass the live-source cache"),
     limit: Optional[int] = Query(None, ge=1, le=100, description="Limit number of trends returned"),
 ):
     """
     Returns trending topics.
     Supports filtering by category, country, timeframe, search query, sorting, and pagination limit.
     """
-    items = copy.deepcopy(trends_db)
+    source = "youtube" if youtube_provider.configured else "sample"
+    if youtube_provider.configured:
+        if refresh:
+            youtube_provider.clear_cache(category, country or "IN")
+        try:
+            items = await youtube_provider.get_trends(
+                category=category,
+                limit=limit or 50,
+                country=country or "IN",
+            )
+        except (httpx.HTTPError, RuntimeError) as err:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Could not load current India trends from YouTube: {err}",
+            ) from err
+        max_velocity = max((item["velocity"] for item in items), default=0)
+        for item in items:
+            item["heat"] = (
+                round(item["velocity"] / max_velocity * 100)
+                if max_velocity
+                else 0
+            )
+            item["trend_score"] = item["heat"]
+        persisted = database.upsert_trends("youtube", items)
+        items = database.get_trends(
+            source="youtube",
+            country=country or "IN",
+            trend_ids=[item["id"] for item in persisted],
+        )
+    else:
+        items = database.get_trends(
+            source="sample", country=country or "IN"
+        )
+    items.extend(
+        database.get_trends(source="community", country=country or "IN")
+    )
 
     # 1. Country filter
     if country and country.upper() != "ALL":
         target = country.upper()
-        country_items = [t for t in items if t.get("country", "IN").upper() == target]
-        if country_items:
-            # If matching items found, prioritize them
-            other_items = [t for t in items if t.get("country", "IN").upper() != target]
-            items = country_items + other_items
+        items = [t for t in items if t.get("country", "IN").upper() == target]
 
     # 2. Category filter
     if category and category.lower() != "all":
@@ -304,13 +345,17 @@ def get_categories():
     """
     Returns category list enriched with trend counts.
     """
+    items = database.get_trends(
+        source="youtube" if youtube_provider.configured else "sample"
+    )
+    items.extend(database.get_trends(source="community"))
     cats = []
     for c in CATEGORIES:
         cat_id = c["id"]
         if cat_id == "all":
-            count = len(trends_db)
+            count = len(items)
         else:
-            count = sum(1 for t in trends_db if t.get("category") == cat_id)
+            count = sum(1 for t in items if t.get("category") == cat_id)
         cats.append({**c, "count": count})
     return cats
 
@@ -318,18 +363,28 @@ def get_categories():
 @app.get("/api/rising", tags=["Metrics"])
 def get_rising(limit: int = Query(3, ge=1, le=10)):
     """Returns top rising trends sorted by growth velocity."""
-    sorted_items = sorted(trends_db, key=lambda x: x.get("velocity", 0.0), reverse=True)
+    items = database.get_trends(
+        source="youtube" if youtube_provider.configured else "sample",
+        country="IN",
+    )
+    items.extend(database.get_trends(source="community", country="IN"))
+    sorted_items = sorted(items, key=lambda x: x.get("velocity", 0.0), reverse=True)
     return sorted_items[:limit]
 
 
 @app.get("/api/pulse", tags=["Metrics"])
 def get_category_pulse():
     """Calculates average heat score per category for the pulse chart."""
+    items = database.get_trends(
+        source="youtube" if youtube_provider.configured else "sample",
+        country="IN",
+    )
+    items.extend(database.get_trends(source="community", country="IN"))
     results = []
     for c in CATEGORIES:
         if c["id"] == "all":
             continue
-        matching = [t for t in trends_db if t.get("category") == c["id"]]
+        matching = [t for t in items if t.get("category") == c["id"]]
         if not matching:
             continue
         avg_heat = round(sum(t.get("heat", 0) for t in matching) / len(matching))
@@ -346,58 +401,91 @@ def get_category_pulse():
 
 @app.post("/api/trending", status_code=status.HTTP_201_CREATED, tags=["Trends"])
 @app.post("/api/trends", status_code=status.HTTP_201_CREATED, tags=["Trends"])
-def create_trend(trend: TrendCreate):
+def create_trend(
+    trend: TrendCreate, _: None = Depends(rate_limiter)
+):
     """
     Submit / create a new trend to add to the trending board.
     """
     description = trend.desc or trend.description or ""
-    new_rank = 1
+    category = trend.category.lower().strip()
+    if category not in {item["id"] for item in CATEGORIES if item["id"] != "all"}:
+        raise HTTPException(status_code=422, detail="Choose one of the existing categories")
+
+    country = (trend.country or "IN").upper()
+    if country not in {item["code"] for item in COUNTRIES}:
+        raise HTTPException(status_code=422, detail="Choose a supported country")
+    if trend.platform not in {"Instagram", "YouTube", "X", "Spotify", "WhatsApp", "Netflix"}:
+        raise HTTPException(status_code=422, detail="Choose a supported platform")
+    parsed_url = urllib.parse.urlparse(trend.url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+        raise HTTPException(status_code=422, detail="Source link must be a valid HTTP(S) URL")
+    hostname = parsed_url.hostname.lower()
+    video_id = None
+    if hostname == "youtu.be":
+        video_id = parsed_url.path.strip("/").split("/")[0]
+    elif hostname == "youtube.com" or hostname.endswith(".youtube.com"):
+        video_id = urllib.parse.parse_qs(parsed_url.query).get("v", [None])[0]
+        if not video_id:
+            parts = parsed_url.path.strip("/").split("/")
+            if len(parts) > 1 and parts[0] in {"embed", "shorts", "live"}:
+                video_id = parts[1]
+    if video_id and not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise HTTPException(status_code=422, detail="Invalid YouTube video link")
+
+    media_type = "youtube" if video_id else "external"
+    video_url = (
+        f"https://www.youtube-nocookie.com/embed/{video_id}?rel=0"
+        if video_id
+        else ""
+    )
 
     item = {
-        "rank": new_rank,
-        "country": (trend.country or "IN").upper(),
+        "rank": 0,
+        "country": country,
         "title": trend.title,
         "description": description,
         "desc": description,
-        "category": trend.category.lower(),
+        "category": category,
         "platform": trend.platform,
-        "thumbnail": f"https://picsum.photos/seed/{abs(hash(trend.title)) % 1000}/400/400",
-        "url": trend.url or "#",
-        "video_url": trend.video_url or "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-        "media_type": trend.media_type or "reel",
-        "creator_name": trend.creator_name or "Community Contributor",
-        "creator_handle": trend.creator_handle or "@creator",
-        "creator_avatar": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&h=100&fit=crop",
-        "likes": "1.2K",
-        "comments": "84",
-        "shares": "320",
+        "thumbnail": "",
+        "url": trend.url,
+        "video_url": video_url,
+        "media_type": media_type,
+        "creator_name": "Community Contributor",
+        "creator_handle": "@contributor",
+        "creator_avatar": "",
+        "likes": "0",
+        "comments": "0",
+        "shares": "0",
         "sound_title": f"{trend.title} · Original Audio",
-        "trend_score": float(trend.heat or 85),
-        "heat": trend.heat or 85,
-        "velocity": float(trend.velocity or 45.0),
-        "views": trend.views or "1.0M",
-        "minsAgo": trend.minsAgo if trend.minsAgo is not None else 1,
+        "trend_score": 0,
+        "heat": 0,
+        "velocity": 0,
+        "velocity_display": "0",
+        "velocity_label": "views/hr",
+        "views": "—",
+        "views_num": 0,
+        "reach": "—",
+        "reach_num": 0,
+        "reach_label": "YouTube views",
+        "comments_num": 0,
+        "minsAgo": 0,
         "emoji": trend.emoji or "🔥",
-        "g1": trend.g1 or "#ff5c2b",
-        "g2": trend.g2 or "#ff2d92",
-        "tags": trend.tags or [f"#{trend.category.capitalize()}"],
+        "g1": "#ff5c2b",
+        "g2": "#ff2d92",
+        "tags": trend.tags or [f"#{category.capitalize()}"],
+        "source": "Community submission",
     }
-
-    # Prepend
-    trends_db.insert(0, item)
-    # Re-index ranks
-    for idx, t in enumerate(trends_db, start=1):
-        t["rank"] = idx
-
-    return item
+    return database.create_community_trend(item)
 
 
 @app.post("/api/trends/reset", tags=["Admin"])
 def reset_trends():
     """Reset trends back to default sample data."""
-    global trends_db
-    trends_db = copy.deepcopy(TRENDS)
-    return {"message": "Trends reset to sample data successfully.", "count": len(trends_db)}
+    database.delete_sources("sample", "youtube")
+    sample_data = database.upsert_trends("sample", generate_full_dataset())
+    return {"message": "Sample data reset successfully.", "count": len(sample_data)}
 
 
 # ─── 5. Unified Frontend Serving ───────────────────────────────
@@ -416,6 +504,10 @@ if FRONTEND_DIR.exists() and (FRONTEND_DIR / "index.html").exists():
     @app.get("/index.html", include_in_schema=False)
     async def serve_index():
         return FileResponse(str(FRONTEND_DIR / "index.html"))
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def serve_favicon():
+        return Response(status_code=204)
 else:
     @app.get("/", include_in_schema=False)
     async def serve_welcome():

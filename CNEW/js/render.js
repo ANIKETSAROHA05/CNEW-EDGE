@@ -9,6 +9,7 @@ function featuredCard(t) {
   const url = t.url || "#";
   const heat = t.heat ?? Math.round(t.trend_score ?? 80);
   const velocity = t.velocity ?? 0;
+  const velocityDisplay = t.velocity_display ?? `${velocity}%`;
   const platform = t.platform || "Web";
   const views = t.views || "1.0M";
   const comments = t.comments || "12.4K";
@@ -18,7 +19,7 @@ function featuredCard(t) {
   return `
     <article class="featured reveal" data-rank="${t.rank}" style="--g1:${t.g1 || '#ff5c2b'};--g2:${t.g2 || '#ff2d92'}; cursor: pointer;">
       <div class="featured__media">
-        <span>${t.emoji || '🔥'}</span>
+        ${t.thumbnail ? `<img src="${escapeHTML(t.thumbnail)}" alt="" loading="lazy" />` : `<span>${escapeHTML(t.emoji || '🔥')}</span>`}
         <button class="card-play-pill" title="Play inside CNEW">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
           <span>Watch in CNEW</span>
@@ -54,11 +55,11 @@ function featuredCard(t) {
           </div>
           <div class="stat">
             <span class="stat__val">${escapeHTML(reach)}</span>
-            <span class="stat__lbl">📡 Total Reach</span>
+            <span class="stat__lbl">📡 ${escapeHTML(t.reach_label || "Total Reach")}</span>
           </div>
           <div class="stat">
-            <span class="stat__val up">▲ ${velocity}%</span>
-            <span class="stat__lbl">📈 Growth</span>
+            <span class="stat__val up">▲ ${escapeHTML(velocityDisplay)}</span>
+            <span class="stat__lbl">📈 ${escapeHTML(t.velocity_label || "Growth")}</span>
           </div>
 
           <div class="heat">
@@ -80,6 +81,7 @@ function rowCard(t) {
   const firstTag = tags[0] || (t.category ? `#${t.category}` : "#trending");
   const heat = t.heat ?? Math.round(t.trend_score ?? 80);
   const velocity = t.velocity ?? 0;
+  const velocityDisplay = t.velocity_display ?? `${velocity}%`;
   const platform = t.platform || "Web";
   const views = t.views || "1.0M";
   const comments = t.comments || "10.5K";
@@ -88,7 +90,9 @@ function rowCard(t) {
   return `
     <article class="row reveal" data-rank="${t.rank}" style="--g1:${t.g1 || '#ff5c2b'};--g2:${t.g2 || '#ff2d92'}; cursor: pointer;">
       <div class="row__rank">${t.rank}</div>
-      <div class="row__thumb">${t.emoji || '🔥'}</div>
+      <div class="row__thumb">
+        ${t.thumbnail ? `<img src="${escapeHTML(t.thumbnail)}" alt="" loading="lazy" />` : escapeHTML(t.emoji || '🔥')}
+      </div>
 
       <div class="row__info">
         <h3 class="row__title">${escapeHTML(t.title)}</h3>
@@ -117,8 +121,8 @@ function rowCard(t) {
       </div>
 
       <div class="col-metric">
-        <span class="col-metric__val up">▲ ${velocity}%</span>
-        <span class="col-metric__lbl">Growth</span>
+        <span class="col-metric__val up">▲ ${escapeHTML(velocityDisplay)}</span>
+        <span class="col-metric__lbl">${escapeHTML(t.velocity_label || "Growth")}</span>
       </div>
 
       <div class="col-heat-bar">
@@ -223,7 +227,7 @@ function renderRising(risingEl) {
           <div class="rising__title">${escapeHTML(t.title)}</div>
           <div class="rising__sub">${escapeHTML(platform)} · ${escapeHTML(views)}</div>
         </div>
-        <div class="rising__pct">+${velocity}%</div>
+        <div class="rising__pct">+${escapeHTML(t.velocity_display ?? `${velocity}%`)} ${escapeHTML(t.velocity_label || "")}</div>
       </div>
     `;
   }).join("");
@@ -271,50 +275,136 @@ function renderMediaPlayer(trend, stageEl) {
 
   const mediaType = trend.media_type || "reel";
   const baseVideoUrl = trend.video_url;
-  const avatar = trend.creator_avatar || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&h=120&fit=crop";
+  const avatar = trend.creator_avatar || "";
   const handle = trend.creator_handle || `@${(trend.creator_name || 'creator').toLowerCase().replace(/\\s+/g, '')}`;
   const caption = trend.desc || trend.description || trend.title;
   const soundTitle = trend.sound_title || `${trend.title} · Original Audio`;
-  const likes = trend.likes || "1.4M";
-  const comments = trend.comments || "24.5K";
-  const shares = trend.shares || "120K";
+  const trendId = trend.id || trend.rank;
   const platform = trend.platform || "Platform";
   const enterUrl = trend.url || "#";
 
-  // ------- Helpers for server interaction -------
   async function postLike() {
-    const resp = await fetch(`${API_CONFIG.activeBase}/api/trend/${trend.rank}/like`, {method: "POST"});
-    if (resp.ok) {
-      const data = await resp.json();
-      likeCount.textContent = data.likes;
-    }
+    return await apiToggleLike(trendId);
   }
+
   async function loadComments() {
-    const resp = await fetch(`${API_CONFIG.activeBase}/api/trend/${trend.rank}/comments`);
-    if (resp.ok) {
-      const data = await resp.json();
-      commentList.innerHTML = data.comments.map(c => `<div class="comment-item"><strong>${c.user}</strong>: ${c.text}</div>`).join("");
+    const data = await apiGetTrendComments(trendId);
+    const list = stageEl.querySelector("#commentList");
+    const count = stageEl.querySelector("#reelCommentCount");
+    if (list) {
+      list.innerHTML = data.comments.map(c =>
+        `<div class="comment-item"><strong>${escapeHTML(c.user)}</strong>: ${escapeHTML(c.text)}</div>`
+      ).join("");
     }
+    if (count) count.textContent = String(data.comments.length);
   }
+
   async function postComment(e) {
     e.preventDefault();
-    const user = commentUser.value.trim();
-    const text = commentText.value.trim();
+    const user = stageEl.querySelector("#commentUser")?.value.trim();
+    const text = stageEl.querySelector("#commentText")?.value.trim();
     if (!user || !text) return;
-    const resp = await fetch(`${API_CONFIG.activeBase}/api/trend/${trend.rank}/comment`, {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({user, text})
-    });
-    if (resp.ok) {
-      commentUser.value = "";
-      commentText.value = "";
+    try {
+      await apiPostTrendComment(trendId, { user, text });
+      stageEl.querySelector("#commentUser").value = "";
+      stageEl.querySelector("#commentText").value = "";
       await loadComments();
+      showToast("Comment saved");
+    } catch (error) {
+      console.error("Could not save comment:", error);
+      showToast("Comment could not be saved");
     }
   }
 
+  function communityPanel() {
+    return `
+      <div class="reel-actions-rail">
+        <button class="reel-action-btn" id="reelLikeBtn" title="Like on CNEW">
+          <div class="reel-action-icon">❤️</div>
+          <span class="reel-action-label" id="reelLikeCount">${trend.cnew_likes || 0}</span>
+        </button>
+        <button class="reel-action-btn" id="reelCommentBtn" title="Comments">
+          <div class="reel-action-icon">💬</div>
+          <span class="reel-action-label" id="reelCommentCount">${trend.cnew_comments_count || 0}</span>
+        </button>
+        <button class="reel-action-btn" id="reelShareBtn" title="Copy source link">
+          <div class="reel-action-icon">↗️</div>
+          <span class="reel-action-label">Share</span>
+        </button>
+        <button class="reel-follow-btn" id="reelSaveBtn">Save video</button>
+      </div>
+      <div class="media-comments" style="padding:12px;">
+        <h4>Comments</h4>
+        <div id="commentList" class="comment-list" style="max-height:150px; overflow-y:auto; margin-bottom:8px;"></div>
+        <form id="commentForm" style="display:flex; gap:4px;">
+          <input type="text" id="commentUser" placeholder="Your name" maxlength="40" style="flex:0 0 30%;" required />
+          <input type="text" id="commentText" placeholder="Add a comment..." maxlength="1000" style="flex:1;" required />
+          <button type="submit" class="btn-primary">Post</button>
+        </form>
+      </div>
+    `;
+  }
+
+  function wireCommunityActions() {
+    const likeBtn = stageEl.querySelector("#reelLikeBtn");
+    const likeCount = stageEl.querySelector("#reelLikeCount");
+    const commentBtn = stageEl.querySelector("#reelCommentBtn");
+    const commentForm = stageEl.querySelector("#commentForm");
+    const saveBtn = stageEl.querySelector("#reelSaveBtn");
+    const shareBtn = stageEl.querySelector("#reelShareBtn");
+    likeBtn?.addEventListener("click", async () => {
+      try {
+        const result = await postLike();
+        likeCount.textContent = String(result.likes);
+        likeBtn.setAttribute("aria-pressed", String(result.liked));
+      } catch (error) {
+        console.error("Could not save like:", error);
+        showToast("Like could not be saved");
+      }
+    });
+    commentForm?.addEventListener("submit", postComment);
+    saveBtn?.addEventListener("click", async () => {
+      try {
+        const result = await apiToggleSave(trendId);
+        saveBtn.textContent = result.saved ? "Saved" : "Save video";
+        showToast(result.saved ? "Video saved" : "Video removed from saved list");
+      } catch (error) {
+        console.error("Could not update saved videos:", error);
+        showToast("Saved-video preference could not be updated");
+      }
+    });
+    commentBtn?.addEventListener("click", () => {
+      stageEl.querySelector("#commentList")?.scrollIntoView({ behavior: "smooth" });
+    });
+    shareBtn?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(enterUrl);
+        showToast("Source link copied");
+      } catch (error) {
+        console.error("Could not copy source link:", error);
+        showToast("Could not copy source link");
+      }
+    });
+
+    Promise.all([
+      apiGetLikeState(trendId),
+      apiGetSaveState(trendId),
+      loadComments(),
+    ]).then(([likeState, saveState]) => {
+      if (likeCount) {
+        likeCount.textContent = String(likeState.likes);
+        likeBtn?.setAttribute("aria-pressed", String(likeState.liked));
+      }
+      if (saveBtn) {
+        saveBtn.textContent = saveState.saved ? "Saved" : "Save video";
+      }
+    }).catch(error => {
+      console.error("Could not load community engagement:", error);
+    });
+  }
+
   // ------- UI Elements -------
-  const videoUrl = trend.video_url;
+  const videoUrl = baseVideoUrl || "";
   const mirrorOptions = trend.mirrors || [];
 
   // Helper to set video source (handles both video and audio)
@@ -328,17 +418,43 @@ function renderMediaPlayer(trend, stageEl) {
     }
   }
 
+  if (mediaType === "youtube" && baseVideoUrl?.includes("youtube-nocookie.com/embed/")) {
+    stageEl.innerHTML = `
+      <iframe src="${escapeHTML(baseVideoUrl)}" title="${escapeHTML(trend.title)}"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        referrerpolicy="strict-origin-when-cross-origin" allowfullscreen
+        style="display:block; width:100%; aspect-ratio:16/9; border:0;"></iframe>
+      ${communityPanel()}
+    `;
+    wireCommunityActions();
+    return;
+  }
+
+  if (mediaType === "external") {
+    stageEl.innerHTML = `
+      <div class="audio-player-panel">
+        <div class="audio-disc-large">${escapeHTML(trend.emoji || "↗")}</div>
+        <div class="audio-track-title">${escapeHTML(trend.title)}</div>
+        <p>This platform does not allow in-app playback.</p>
+        <a href="${escapeHTML(enterUrl)}" target="_blank" rel="noopener noreferrer" class="media-external-btn">Open source ↗</a>
+      </div>
+      ${communityPanel()}
+    `;
+    wireCommunityActions();
+    return;
+  }
+
   // ---------- Render based on media type ----------
   if (mediaType === "audio") {
     stageEl.innerHTML = `
       <div class="audio-player-panel">
-        <div class="audio-disc-large">${trend.emoji || '🎧'}</div>
+        <div class="audio-disc-large">${escapeHTML(trend.emoji || '🎧')}</div>
         <div class="audio-track-title">${escapeHTML(trend.title)}</div>
         <div class="audio-track-sub">${escapeHTML(trend.creator_name || 'Spotify Viral')} · ${escapeHTML(soundTitle)}</div>
         <div class="waveform-bars">
           ${Array.from({ length: 28 }, (_, i) => `<div class="waveform-bar" style="animation-delay: ${i * 45}ms"></div>`).join("")}
         </div>
-        <audio id="cnewAudio" src="${videoUrl}" autoplay loop></audio>
+        <audio id="cnewAudio" src="${escapeHTML(videoUrl)}" controls></audio>
         <div class="audio-controls">
           <button class="audio-play-toggle" id="audioToggleBtn" title="Play/Pause">⏸</button>
           <a href="${escapeHTML(enterUrl)}" target="_blank" rel="noopener noreferrer" class="media-external-btn" style="margin-left: 14px;">
@@ -346,6 +462,7 @@ function renderMediaPlayer(trend, stageEl) {
           </a>
         </div>
       </div>
+      ${communityPanel()}
     `;
     const audio = stageEl.querySelector("#cnewAudio");
     const toggle = stageEl.querySelector("#audioToggleBtn");
@@ -353,57 +470,34 @@ function renderMediaPlayer(trend, stageEl) {
       if (audio.paused) { audio.play(); toggle.textContent = "⏸"; }
       else { audio.pause(); toggle.textContent = "▶"; }
     });
-    return; // Audio UI done – comments/likes not applicable for pure audio
+    wireCommunityActions();
+    return;
   }
 
   // ---------- Video/Reel UI ----------
   stageEl.innerHTML = `
-    <video id="cnewModalVideo" src="${videoUrl}" loop playsinline controls style="max-height: 520px; width: 100%; object-fit: contain;"></video>
+    <video id="cnewModalVideo" src="${escapeHTML(videoUrl)}" loop playsinline controls style="max-height: 520px; width: 100%; object-fit: contain;"></video>
         <button class="unmute-btn" id="unmuteBtn" title="Play with sound">▶️ Play with Sound</button>
     <div class="reel-overlay">
       <div class="reel-top-tags">
         <span class="reel-platform-tag"><span>${platform === 'YouTube' ? '▶️' : (platform === 'X' ? '𝕏' : '📸')}</span><span>${escapeHTML(platform)} Player</span></span>
         <a href="${escapeHTML(enterUrl)}" target="_blank" rel="noopener noreferrer" class="reel-platform-tag" style="text-decoration: underline;"><span>Open Link ↗</span></a>
         <select class="mirror-select" title="Switch streaming source">
-          ${mirrorOptions.map((m,i)=>`<option value="${m.url}">${m.icon} ${m.name} (${m.quality})</option>`).join('')}
+          ${mirrorOptions.map(m=>`<option value="${escapeHTML(m.url)}">${escapeHTML(m.icon)} ${escapeHTML(m.name)} (${escapeHTML(m.quality)})</option>`).join('')}
         </select>
       </div>
       <div class="reel-bottom-meta">
         <div class="reel-creator-box">
           <div class="reel-creator-row">
-            <img src="${avatar}" alt="${escapeHTML(handle)}" class="reel-avatar" />
+            ${avatar ? `<img src="${escapeHTML(avatar)}" alt="${escapeHTML(handle)}" class="reel-avatar" />` : ""}
             <span class="reel-creator-handle">${escapeHTML(handle)}</span>
-            <button class="reel-follow-btn" id="reelFollowBtn">Follow</button>
           </div>
           <div class="reel-caption">${escapeHTML(caption)}</div>
           <div class="reel-sound-track"><span>🎵</span><span>${escapeHTML(soundTitle)}</span></div>
         </div>
-        <div class="reel-actions-rail">
-          <button class="reel-action-btn" id="reelLikeBtn" title="Like">
-            <div class="reel-action-icon">❤️</div>
-            <span class="reel-action-label" id="reelLikeCount">${likes}</span>
-          </button>
-          <button class="reel-action-btn" id="reelCommentBtn" title="Comments">
-            <div class="reel-action-icon">💬</div>
-            <span class="reel-action-label">${comments}</span>
-          </button>
-          <button class="reel-action-btn" id="reelShareBtn" title="Share">
-            <div class="reel-action-icon">↗️</div>
-            <span class="reel-action-label">${shares}</span>
-          </button>
-          <div class="spinning-disc" title="Original Audio">💿</div>
-        </div>
       </div>
     </div>
-    <div class="media-comments" style="padding:12px;">
-      <h4>Comments</h4>
-      <div id="commentList" class="comment-list" style="max-height:150px; overflow-y:auto; margin-bottom:8px;"></div>
-      <form id="commentForm" style="display:flex; gap:4px;">
-        <input type="text" id="commentUser" placeholder="Your name" style="flex:0 0 30%;" required />
-        <input type="text" id="commentText" placeholder="Add a comment..." style="flex:1;" required />
-        <button type="submit" class="btn-primary">Post</button>
-      </form>
-    </div>
+    ${communityPanel()}
   `;
 
   // ----- Hook up UI interactions -----
@@ -413,54 +507,12 @@ if (video) {
   video.volume = 1;
   video.play().catch(() => {});
 }
-  const likeBtn = stageEl.querySelector("#reelLikeBtn");
-  const likeCount = stageEl.querySelector("#reelLikeCount");
-  const commentBtn = stageEl.querySelector("#reelCommentBtn");
-  const commentList = stageEl.querySelector("#commentList");
-  const commentForm = stageEl.querySelector("#commentForm");
-  const commentUser = stageEl.querySelector("#commentUser");
-  const commentText = stageEl.querySelector("#commentText");
   const mirrorSelect = stageEl.querySelector(".mirror-select");
 
-  // Like server sync
-  likeBtn?.addEventListener("click", async () => {
-    await postLike();
-    showToast(`Liked! ❤️`);
-  });
-
-  // Mirror switching
   mirrorSelect?.addEventListener("change", e => {
     const url = e.target.value;
     setSource(url);
     showToast(`Switched stream source`);
   });
-
-  // Comments UI
-  commentForm?.addEventListener("submit", postComment);
-  // Pre‑load comments when modal opens
-  loadComments();
-
-  // Existing follow & share logic (unchanged)
-  const followBtn = stageEl.querySelector("#reelFollowBtn");
-  let isFollowing = false;
-  followBtn?.addEventListener("click", () => {
-    isFollowing = !isFollowing;
-    followBtn.textContent = isFollowing ? "Following" : "Follow";
-    followBtn.style.background = isFollowing ? "#2ee6a8" : "transparent";
-    followBtn.style.color = isFollowing ? "#000" : "#fff";
-    showToast(isFollowing ? `Following ${handle} on CNEW! ✨` : `Unfollowed ${handle}`);
-  });
-
-  const shareBtn = stageEl.querySelector("#reelShareBtn");
-  shareBtn?.addEventListener("click", () => {
-    navigator.clipboard?.writeText(enterUrl || window.location.href);
-    showToast("Trend link copied to clipboard! 📋");
-  });
-
-  const commentIconBtn = stageEl.querySelector("#reelCommentBtn");
-  commentIconBtn?.addEventListener("click", () => {
-    showToast(`Opening comments for #${trend.rank}`);
-    // Scroll to comment section (optional)
-    commentList?.scrollIntoView({behavior:"smooth"});
-  });
+  wireCommunityActions();
 }

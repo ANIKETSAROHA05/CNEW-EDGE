@@ -11,6 +11,7 @@ const state = {
   sort: "heat",
   loading: true,
   isOnline: false,
+  connectionLabel: "CONNECTING · Loading trends",
 };
 
 /* ---------- DOM References ---------- */
@@ -22,6 +23,7 @@ const searchEl          = document.getElementById("searchInput");
 const sortEl            = document.getElementById("sortSelect");
 const metricPills       = document.getElementById("metricPills");
 const themeBtn          = document.getElementById("themeToggle");
+const savedVideosBtn    = document.getElementById("savedVideosBtn");
 
 const searchBtn         = document.getElementById("searchToggle");
 const liveTextEl        = document.getElementById("liveText");
@@ -97,6 +99,7 @@ function setCategory(catId) {
 
   // Sync Chip Active State & Re-render Feed
   renderAll();
+  loadData();
 }
 
 function setCountry(code, name, flag) {
@@ -131,8 +134,7 @@ function setTimeFrame(tfVal, label) {
   }
 
   showToast(`Filtering momentum for: ${label}`);
-  renderAll();
-  updateSidebar();
+  loadData();
 }
 
 function setPalette(paletteName) {
@@ -161,17 +163,14 @@ function resetFilters() {
 
 function updateConnectionStatus(isOnline, customMsg = null) {
   state.isOnline = isOnline;
+  state.connectionLabel = customMsg || (isOnline
+    ? "LIVE · Connected to API"
+    : "OFFLINE · Cached sample data");
   if (liveDot) {
     liveDot.className = isOnline ? "live-dot is-online" : "live-dot is-offline";
   }
   if (liveTextEl) {
-    if (customMsg) {
-      liveTextEl.textContent = customMsg;
-    } else {
-      liveTextEl.textContent = isOnline
-        ? "LIVE · Connected to API"
-        : "OFFLINE · Cached sample data";
-    }
+    liveTextEl.textContent = state.connectionLabel;
   }
 }
 
@@ -198,23 +197,34 @@ async function loadData(isUserRefresh = false) {
       }
     } catch (_) {}
 
-    // 3. Fetch Trends with region filter
+    // Fetch trends for the active category and selected region.
     const trends = await apiGetTrends({
+      category: state.category,
       country: state.country,
       time_frame: state.timeFrame,
+      refresh: isUserRefresh,
     });
-    if (Array.isArray(trends) && trends.length > 0) {
-      TRENDS = trends;
-      updateConnectionStatus(true);
-      if (isUserRefresh) showToast("Live trends refreshed from API! ⚡");
-    } else {
-      throw new Error("No trends received");
+    if (!Array.isArray(trends)) {
+      throw new Error("The trends API returned an invalid response");
+    }
+    TRENDS = trends;
+
+    const health = await apiGetHealth();
+    const isLive = health.data_source === "youtube";
+    updateConnectionStatus(
+      true,
+      isLive
+        ? `LIVE · YouTube ${state.country}`
+        : "DEMO · Sample videos · Add YOUTUBE_API_KEY for live trends"
+    );
+    if (isUserRefresh) {
+      showToast(isLive ? "India trends refreshed from YouTube" : "Showing sample videos; live YouTube data is not configured");
     }
   } catch (err) {
-    console.warn("API unavailable, running with sample data:", err);
-    updateConnectionStatus(false);
+    console.warn("Trend source unavailable, showing sample data:", err);
+    updateConnectionStatus(false, "API ERROR · Showing sample videos");
     TRENDS = [...FALLBACK_TRENDS];
-    if (isUserRefresh) showToast("Offline mode: showing sample data");
+    if (isUserRefresh) showToast("Trend refresh failed; showing sample videos");
   } finally {
     state.loading = false;
     refreshBtn?.classList.remove("spinning");
@@ -526,7 +536,7 @@ if (submitTrendForm) {
     const titleVal = document.getElementById("trendTitle")?.value.trim();
     const catVal = document.getElementById("trendCategory")?.value;
     const platVal = document.getElementById("trendPlatform")?.value;
-    const urlVal = document.getElementById("trendUrl")?.value.trim() || "#";
+    const urlVal = document.getElementById("trendUrl")?.value.trim();
     const descVal = document.getElementById("trendDesc")?.value.trim();
     const emojiVal = document.getElementById("trendEmoji")?.value.trim() || "🔥";
     const tagsVal = document.getElementById("trendTags")?.value.trim();
@@ -543,18 +553,10 @@ if (submitTrendForm) {
       platform: platVal,
       country: state.country,
       url: urlVal,
-      video_url: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-      media_type: platVal === "Spotify" ? "audio" : "reel",
-      creator_name: "Community Contributor",
-      creator_handle: "@contributor",
       desc: descVal || titleVal,
       description: descVal || titleVal,
       emoji: emojiVal,
       tags: tagsArray,
-      heat: 92,
-      velocity: 78,
-      views: "1.2M",
-      minsAgo: 1,
     };
 
     const submitBtn = document.getElementById("submitTrendBtn");
@@ -564,26 +566,11 @@ if (submitTrendForm) {
     }
 
     try {
-      if (state.isOnline) {
-        const created = await apiSubmitTrend(newTrendPayload);
-        TRENDS.unshift(created);
-      } else {
-        const offlineItem = {
-          rank: TRENDS.length + 1,
-          ...newTrendPayload,
-          g1: "#ff5c2b",
-          g2: "#ff2d92",
-        };
-        TRENDS.unshift(offlineItem);
-      }
-
-      TRENDS.forEach((t, i) => (t.rank = i + 1));
-
-      showToast("Trend published to CNEW! 🎉");
+      const created = await apiSubmitTrend(newTrendPayload);
+      showToast("Trend submission saved");
       closeModal(submitModal);
       submitTrendForm.reset();
-      renderAll();
-      updateSidebar();
+      setCategory(created.category);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
       console.error("Submission error:", err);
@@ -612,8 +599,8 @@ if (footerAbout) {
     e.preventDefault();
     showInfoModal(
       "About CNEW",
-      `<p style="margin-bottom: 12px;"><strong>CNEW</strong> is India's and the world's real-time viral velocity board, curating the fastest rising internet moments across X, Instagram, YouTube, and music streaming.</p>
-       <p style="margin-bottom: 12px;">Powered by an ultra-fast FastAPI backend and in-app media player, CNEW lets you experience trending videos directly inside a unified, platform-styled interface without getting lost in full creator channels.</p>
+      `<p style="margin-bottom: 12px;"><strong>CNEW</strong> helps discover popular videos in the existing category set. When configured, its live source is the YouTube Data API, filtered by region and category.</p>
+       <p style="margin-bottom: 12px;">Without a YouTube API key, the app clearly labels its small local sample feed as demo data.</p>
        <p>©️ 2026 CNEW · Built for viral discovery.</p>`
     );
   });
@@ -624,13 +611,13 @@ if (footerMethod) {
     e.preventDefault();
     showInfoModal(
       "Methodology & Scoring",
-      `<p style="margin-bottom: 12px;">Every trend on CNEW is scored dynamically across three algorithmic dimensions:</p>
+      `<p style="margin-bottom: 12px;">The live feed uses YouTube's India most-popular chart. Selecting a category searches recent videos in that topic and orders candidates by view count.</p>
        <ul style="list-style: disc; padding-left: 20px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px;">
-         <li><strong>Velocity:</strong> Rate of change in user engagements and searches over the selected timeframe.</li>
-         <li><strong>Volume:</strong> Total estimated mentions, audio saves, and video views across supported platforms.</li>
-         <li><strong>Cross-Platform Spread:</strong> Multiplier applied when a topic leaps across different platforms.</li>
+         <li><strong>Views and comments:</strong> Counts reported by YouTube for each video.</li>
+         <li><strong>Views per hour:</strong> A rough comparison based on total views and time since publishing, not a measured growth rate.</li>
+         <li><strong>Heat:</strong> Relative to other videos in the current result set; it is not a cross-platform score.</li>
        </ul>
-       <p>Scores are normalized from 0 to 100 and updated continuously via our FastAPI streaming endpoints.</p>`
+       <p>Results are cached for 15 minutes. A YouTube API key is required for live results; otherwise, the app shows sample data.</p>`
     );
   });
 }
@@ -645,6 +632,27 @@ if (footerContact) {
        <p style="margin-bottom: 8px;">⚡ Twitter: <a href="https://x.com" target="_blank" style="color: var(--accent); text-decoration: underline;">@CNEWIndia</a></p>
        <p>You can also use the <strong>Submit a Trend</strong> button in the footer anytime!</p>`
     );
+  });
+}
+
+if (savedVideosBtn) {
+  savedVideosBtn.addEventListener("click", async () => {
+    try {
+      const { trends } = await apiGetSavedTrends();
+      const content = trends.length
+        ? `<ul>${trends.map(trend => `
+            <li style="margin-bottom:10px;">
+              <a href="${escapeHTML(trend.url)}" target="_blank" rel="noopener noreferrer">
+                ${escapeHTML(trend.title)}
+              </a>
+              <span> · ${escapeHTML(trend.platform || "Video")}</span>
+            </li>`).join("")}</ul>`
+        : "<p>No saved videos yet. Use “Save video” in a video's player to keep it here.</p>";
+      showInfoModal("Saved videos", content);
+    } catch (error) {
+      console.error("Could not load saved videos:", error);
+      showToast("Saved videos could not be loaded");
+    }
   });
 }
 
@@ -690,8 +698,7 @@ function init() {
   setInterval(() => {
     mins += 1;
     if (liveTextEl) {
-      const statusPrefix = state.isOnline ? "LIVE · Connected to API" : "OFFLINE · Cached data";
-      liveTextEl.textContent = `${statusPrefix} · ${mins}m ago`;
+      liveTextEl.textContent = `${state.connectionLabel} · ${mins}m ago`;
     }
   }, 60000);
 }

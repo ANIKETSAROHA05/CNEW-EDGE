@@ -4,7 +4,6 @@ import time
 import functools
 from typing import Callable, Any
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse
 
 # Simple in‑memory rate limiter (per IP)
 _RATE_LIMIT_WINDOW = 60  # seconds

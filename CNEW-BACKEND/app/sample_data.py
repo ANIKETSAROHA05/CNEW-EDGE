@@ -1,8 +1,4 @@
-"""
-CNEW Authentic Trend Data, Categories, and Country Configurations.
-Contains real-world trending internet moments, viral sounds, cultural shifts,
-news, sports, and tech topics across India and global hubs.
-"""
+"""Offline demo entries and existing category/country configuration."""
 
 COUNTRIES = [
     {"code": "IN", "name": "India", "flag": "🇮🇳"},
@@ -865,4 +861,4 @@ def generate_full_trends_dataset():
         
     return dataset
 
-TRENDS = generate_full_trends_dataset()
+TRENDS = [dict(trend) for trend in BASE_TRENDS]

@@ -529,6 +529,13 @@
   background: linear-gradient(140deg, var(--g1), var(--g2));
   overflow: hidden;
 }
+.featured__media > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .featured__media::after {
   content: '';
   position: absolute;
@@ -705,6 +712,12 @@
   background: linear-gradient(140deg, var(--g1), var(--g2));
   flex-shrink: 0;
   position: relative;
+  overflow: hidden;
+}
+.row__thumb > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .row__thumb::after {
   content: '▶';

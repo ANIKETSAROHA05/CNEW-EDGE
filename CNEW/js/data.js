@@ -350,73 +350,41 @@ const BASE_TRENDS = [
   }
 ];
 
-function buildFullClientDataset() {
-  const dataset = [...BASE_TRENDS];
-  const catKeys = FALLBACK_CATEGORIES.filter(c => c.id !== "all");
-
-  catKeys.forEach(cat => {
-    let count = dataset.filter(t => t.category === cat.id).length;
-    while (count < 10) {
-      count++;
-      const viewsVal = Math.max(1.5, Number((18 - count * 1.3).toFixed(1)));
-      const reachVal = Number((viewsVal * 1.4).toFixed(1));
-      const commentsVal = Number((viewsVal * 1.6).toFixed(1));
-      const heatVal = Math.max(62, 96 - count * 3);
-      const velVal = Math.max(18.0, Number((heatVal * 1.1).toFixed(1)));
-
-      dataset.push({
-        rank: dataset.length + 1,
-        country: "IN",
-        title: `${cat.emoji} ${cat.label} Momentum #${count}`,
-        description: `Verified viral discussion in ${cat.label} ranked by high user reach, engagement velocity, and social retention.`,
-        desc: `Verified viral discussion in ${cat.label} ranked by high user reach, engagement velocity, and social retention.`,
-        category: cat.id,
-        platform: count % 2 === 0 ? "Instagram" : "YouTube",
-        thumbnail: `https://picsum.photos/seed/${cat.id}${count}/400/400`,
-        url: `https://www.youtube.com/results?search_query=${cat.id.replace(/-/g, '+')}+trending`,
-        video_url: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-        media_type: count % 2 === 0 ? "reel" : "youtube",
-        creator_name: `${cat.label} Pulse`,
-        creator_handle: `@${cat.id.replace(/-/g, '_')}`,
-        creator_avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&h=120&fit=crop",
-        views: `${viewsVal}M`,
-        views_num: Math.round(viewsVal * 1000000),
-        reach: `${reachVal}M`,
-        reach_num: Math.round(reachVal * 1000000),
-        comments: `${commentsVal}K`,
-        comments_num: Math.round(commentsVal * 1000),
-        trend_score: heatVal,
-        heat: heatVal,
-        velocity: velVal,
-        minsAgo: count * 55 + 15,
-        emoji: cat.emoji,
-        g1: "#ff5c2b",
-        g2: "#ff2d92",
-        sound_title: `${cat.label} Viral Audio #${count}`,
-        tags: [`#${cat.label.replace(/\s+/g, '')}`, `#${cat.id.replace(/-/g, '')}`, "#ViralIndia"]
-      });
-    }
-  });
-
-  dataset.forEach((t, i) => (t.rank = i + 1));
-  return dataset;
-}
-
-const FALLBACK_TRENDS = buildFullClientDataset();
+const FALLBACK_TRENDS = BASE_TRENDS.map((trend, index) => ({
+  ...trend,
+  rank: index + 1,
+  thumbnail: "",
+}));
 let TRENDS = [...FALLBACK_TRENDS];
 let CATEGORIES = [...FALLBACK_CATEGORIES];
 let COUNTRIES = [...FALLBACK_COUNTRIES];
 
 /* ---------- API Client Configuration ---------- */
 const API_CONFIG = {
-  primaryBase: (typeof window !== "undefined" && window.location.protocol.startsWith("http") && (window.location.port === "8000" || window.location.port === "8001" || window.location.port === "3000"))
-    ? ""
+  primaryBase: (typeof window !== "undefined" && window.location.protocol.startsWith("http"))
+    ? window.location.origin
     : "http://127.0.0.1:8000",
-  fallbackBase: "http://127.0.0.1:3000",
+  fallbackBase: "http://127.0.0.1:8000",
   activeBase: "",
   isOnline: false,
 };
 API_CONFIG.activeBase = API_CONFIG.primaryBase;
+
+let visitorId;
+
+function getVisitorId() {
+  if (visitorId) return visitorId;
+  try {
+    visitorId = localStorage.getItem("cnew-visitor-id");
+  } catch (_) {}
+  if (!visitorId) {
+    visitorId = `cnew-${window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+    try {
+      localStorage.setItem("cnew-visitor-id", visitorId);
+    } catch (_) {}
+  }
+  return visitorId;
+}
 
 async function fetchWithFallback(endpoint, options = {}) {
   const tryFetch = async (base) => {
@@ -463,6 +431,7 @@ async function apiGetTrends(params = {}) {
   if (params.time_frame) query.set("time_frame", params.time_frame);
   if (params.query) query.set("q", params.query);
   if (params.sort) query.set("sort", params.sort);
+  if (params.refresh) query.set("refresh", "true");
   if (params.limit) query.set("limit", params.limit);
   const qs = query.toString() ? `?${query.toString()}` : "";
   return await fetchWithFallback(`/api/trending${qs}`);
@@ -474,6 +443,50 @@ async function apiGetCategories() {
 
 async function apiGetCountries() {
   return await fetchWithFallback("/api/countries");
+}
+
+async function apiGetHealth() {
+  return await fetchWithFallback("/api/health");
+}
+
+async function apiGetLikeState(trendId) {
+  const query = new URLSearchParams({ user_id: getVisitorId() });
+  return await fetchWithFallback(`/api/trend/${encodeURIComponent(trendId)}/like?${query}`);
+}
+
+async function apiToggleLike(trendId) {
+  return await fetchWithFallback(`/api/trend/${encodeURIComponent(trendId)}/like`, {
+    method: "POST",
+    body: JSON.stringify({ user_id: getVisitorId() }),
+  });
+}
+
+async function apiGetSaveState(trendId) {
+  const query = new URLSearchParams({ user_id: getVisitorId() });
+  return await fetchWithFallback(`/api/trend/${encodeURIComponent(trendId)}/save?${query}`);
+}
+
+async function apiToggleSave(trendId) {
+  return await fetchWithFallback(`/api/trend/${encodeURIComponent(trendId)}/save`, {
+    method: "POST",
+    body: JSON.stringify({ user_id: getVisitorId() }),
+  });
+}
+
+async function apiGetSavedTrends() {
+  const query = new URLSearchParams({ user_id: getVisitorId() });
+  return await fetchWithFallback(`/api/saved?${query}`);
+}
+
+async function apiGetTrendComments(trendId) {
+  return await fetchWithFallback(`/api/trend/${encodeURIComponent(trendId)}/comments`);
+}
+
+async function apiPostTrendComment(trendId, comment) {
+  return await fetchWithFallback(`/api/trend/${encodeURIComponent(trendId)}/comment`, {
+    method: "POST",
+    body: JSON.stringify(comment),
+  });
 }
 
 async function apiSubmitTrend(trendData) {

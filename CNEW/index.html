@@ -4,15 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CNEW — What's trending right now</title>
-  <meta name="description" content="Top trending memes, reels, music and moments ranked by real momentum across X, Instagram, YouTube and more." />
+  <meta name="description" content="Explore popular videos across India's existing trend categories, with optional live data from YouTube." />
 
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-
-  <link rel="stylesheet" href="css/base.css?v=3" />
-  <link rel="stylesheet" href="css/layout.css?v=3" />
-  <link rel="stylesheet" href="css/components.css?v=3" />
+  <link rel="stylesheet" href="css/base.css?v=4" />
+  <link rel="stylesheet" href="css/layout.css?v=4" />
+  <link rel="stylesheet" href="css/components.css?v=4" />
 </head>
 <body>
 
@@ -72,6 +68,11 @@
       </nav>
 
       <div class="topbar__actions">
+        <button class="icon-btn" id="savedVideosBtn" aria-label="Saved videos" title="Saved videos">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1z"/>
+          </svg>
+        </button>
         <!-- Search icon toggle -->
         <button class="icon-btn" id="searchToggle" aria-label="Search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
@@ -179,7 +180,7 @@
         <h1 id="heroHeadline">What's <span class="grad-text">trending</span><br /><span id="heroCountry">in India right now</span></h1>
 
         <p class="hero__sub">
-          Ranked by real viral momentum, growth velocity, and cross-platform spread.
+          Explore popular videos and the signals behind what is gaining attention.
         </p>
 
         <div class="search">
@@ -247,9 +248,9 @@
             How we rank
           </div>
           <p class="note">
-            CNEW scores every trend on <strong>velocity</strong> (growth per hour),
-            <strong>volume</strong> (engagement mentions) and <strong>spread</strong> (cross-platform leap).
-            Updated continuously.
+            Live results use YouTube's India popular chart or recent category searches.
+            Views per hour is an estimate based on total views and publish time;
+            demo records are labeled separately.
           </p>
         </div>
       </aside>
@@ -305,6 +306,14 @@
               <option value="food-drink">🍕 Food & Drink</option>
               <option value="games">🎮 Games</option>
               <option value="health">💪 Health</option>
+              <option value="hobbies-leisure">🎨 Hobbies and Leisure</option>
+              <option value="jobs-education">🎓 Jobs and Education</option>
+              <option value="law-government">⚖️ Law and Government</option>
+              <option value="other">✨ Other</option>
+              <option value="pets-animals">🐾 Pets and Animals</option>
+              <option value="politics">🗳️ Politics</option>
+              <option value="science">🔬 Science</option>
+              <option value="shopping">🛍️ Shopping</option>
               <option value="technology">💻 Technology</option>
               <option value="travel-transportation">✈️ Travel</option>
               <option value="sports">🏏 Sports</option>
@@ -325,7 +334,7 @@
 
         <div class="form-group">
           <label for="trendUrl">Source Link</label>
-          <input type="url" id="trendUrl" class="form-control" placeholder="https://instagram.com/reel/..." />
+          <input type="url" id="trendUrl" class="form-control" placeholder="https://youtube.com/watch?v=..." required />
         </div>
 
         <div class="form-group">
@@ -376,9 +385,9 @@
   </footer>
 
   <!-- ================= SCRIPTS ================= -->
-  <script src="js/data.js?v=3"></script>
-  <script src="js/utils.js?v=3"></script>
-  <script src="js/render.js?v=3"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/data.js?v=4"></script>
+  <script src="js/utils.js?v=4"></script>
+  <script src="js/render.js?v=4"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
