@@ -27,6 +27,14 @@ intended for this single-instance local app; production multi-instance hosting
 needs a shared database and authenticated user accounts. Likes/saves here are
 per-browser anonymous preferences, not secure accounts.
 
+## Deploy to Render
+The repository includes `render.yaml` for a FastAPI web service with a 1 GB
+persistent disk mounted at `/var/data`, a health check, and an optional YouTube
+API key. In Render, choose **New → Blueprint**, connect this repository, and
+review the service and disk plan before applying it. Render's persistent disk
+requires a paid service plan. Add the YouTube API key in the service's
+environment settings to enable live trend results.
+
 ### Option 1: One-Click Launcher (Recommended)
 ```bash
 ./run.sh
